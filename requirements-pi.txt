@@ -1,0 +1,13 @@
+# Raspberry Pi optimized requirements
+# Use system numpy if available, otherwise install compatible version
+numpy>=1.19.0,<1.24.0  # More compatible range for Pi
+opencv-python-headless>=4.5.0,<4.8.0  # Headless version is lighter
+tflite-runtime>=2.7.0
+tflite-support>=0.3.1
+Pillow>=8.0.0  # Often needed for image processing
+fastapi
+uvicorn
+paho-mqtt
+python-multipart
+amqtt
+

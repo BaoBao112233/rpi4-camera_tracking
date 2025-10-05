@@ -1,0 +1,12 @@
+argparse
+fastapi
+numpy  # To ensure compatibility with OpenCV on Raspberry Pi.
+opencv-python
+paho-mqtt
+python-multipart
+tflite-runtime
+tflite-support
+tensorflow
+uvicorn
+amqtt
+Pillow

@@ -1,0 +1,11 @@
+{
+  "camera_rtsp_url": "rtsp://user:password@192.168.1.200:554/stream",
+  "camera_device_index": 0,
+  "camera_ip": "192.168.1.200",
+  "mqtt_host": "192.168.1.10",
+  "mqtt_port": 1883,
+  "mqtt_topic": "rpi4/people_counter",
+  "mqtt_username": "user",
+  "mqtt_password": "pass",
+  "mqtt_publish_interval": 1.0
+}
