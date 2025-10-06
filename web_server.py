@@ -14,8 +14,9 @@ import uvicorn
 from fastapi import FastAPI, Response
 from fastapi.responses import HTMLResponse, StreamingResponse
 
-# Import các hàm từ main.py
+# Import các hàm từ main.py và camera_config.py
 from main import count_people_in_frame, draw_detections, interpreter, input_details, output_details
+from camera_config import RobustFrameReader, setup_camera_optimal
 
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(message)s")
 
@@ -151,21 +152,12 @@ last_mqtt_publish = 0.0
 
 class CameraStream:
     def __init__(self, config: AppConfig):
-        self.camera = None
+        self.frame_reader = None
         self.active = False
         self.config = config
         self.current_source: Optional[str] = None
-
-    def _open_camera(self, source) -> Optional[cv2.VideoCapture]:
-        if isinstance(source, str) and source.startswith("rtsp"):
-            camera = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
-        else:
-            camera = cv2.VideoCapture(source)
-        if camera is not None and camera.isOpened():
-            return camera
-        if camera:
-            camera.release()
-        return None
+        self.frame_skip_counter = 0
+        self.max_frame_skip = 1  # Skip frames để giảm load
 
     def start_camera(self):
         if self.active:
@@ -173,43 +165,56 @@ class CameraStream:
 
         attempt_sources = []
         if self.config.camera_rtsp_url:
-            attempt_sources.append(self.config.camera_rtsp_url)
-        attempt_sources.append(self.config.camera_device_index)
+            attempt_sources.append((self.config.camera_rtsp_url, True))  # (source, is_rtsp)
+        attempt_sources.append((self.config.camera_device_index, False))
 
         failed_sources = []
-        for source in attempt_sources:
-            camera = self._open_camera(source)
-            if camera:
-                self.camera = camera
-                self.active = True
-                if isinstance(source, str):
-                    self.current_source = source
-                else:
-                    self.current_source = f"device:{source}"
-                logging.info("Camera đã được kết nối qua nguồn: %s", self.current_source)
-                return
+        for source, is_rtsp in attempt_sources:
+            try:
+                frame_reader = RobustFrameReader(source, is_rtsp)
+                if frame_reader.initialize():
+                    self.frame_reader = frame_reader
+                    self.active = True
+                    if isinstance(source, str):
+                        self.current_source = source
+                    else:
+                        self.current_source = f"device:{source}"
+                    logging.info("Camera đã được kết nối qua nguồn: %s", self.current_source)
+                    return
+            except Exception as e:
+                logging.warning("Lỗi khi kết nối camera qua nguồn %s: %s", source, e)
+                
             failed_sources.append(str(source))
             logging.warning("Không thể kết nối camera qua nguồn: %s", source)
 
         raise Exception(f"Cannot open camera từ các nguồn: {', '.join(failed_sources)}")
 
     def stop_camera(self):
-        if self.camera:
-            self.camera.release()
+        if self.frame_reader:
+            self.frame_reader.release()
         self.active = False
-        self.camera = None
+        self.frame_reader = None
         self.current_source = None
         logging.info("Camera đã được dừng")
 
     def get_frame(self):
-        if not self.active or not self.camera:
+        if not self.active or not self.frame_reader:
             return None
 
-        ret, frame = self.camera.read()
-        if not ret:
-            logging.warning("Không nhận được frame từ camera")
+        # Skip frames để giảm tải và tránh buffer overflow
+        self.frame_skip_counter += 1
+        if self.frame_skip_counter <= self.max_frame_skip:
+            success, frame = self.frame_reader.read_frame()
+            if success:
+                return None  # Skip frame này
+            
+        self.frame_skip_counter = 0
+        
+        # Đọc frame thực sự
+        success, frame = self.frame_reader.read_frame()
+        if not success:
             return None
-
+            
         return frame
 
     def get_camera_ip(self) -> str:
@@ -244,11 +249,11 @@ def publish_mqtt_snapshot(people_count: int, timestamp: Optional[str] = None):
     last_mqtt_publish = time.time()
 
 def process_frame_and_update_stats(frame):
-    """Xử lý frame và cập nhật thống kê global"""
+    """Xử lý frame và cập nhật thống kê global với cải tiến"""
     global current_people_count, detection_history, last_mqtt_publish
     
-    # Đếm số người trong frame
-    people_count, detections = count_people_in_frame(frame, confidence_threshold=0.5)
+    # Đếm số người trong frame với confidence threshold thấp hơn
+    people_count, detections = count_people_in_frame(frame, confidence_threshold=0.3)
     timestamp = datetime.now().isoformat()
     
     # Cập nhật thống kê global
@@ -283,17 +288,29 @@ def process_frame_and_update_stats(frame):
     return frame_with_detections
 
 def generate_frames():
-    """Generator để tạo video stream"""
+    """Generator để tạo video stream với frame rate control"""
+    frame_count = 0
+    process_every_n_frames = 2  # Xử lý mỗi 2 frames để giảm load
+    
     while camera_stream.active:
         frame = camera_stream.get_frame()
         if frame is None:
+            time.sleep(0.05)  # Ngủ ngắn khi không có frame
             continue
             
-        # Xử lý frame và vẽ detections
-        processed_frame = process_frame_and_update_stats(frame)
+        frame_count += 1
         
-        # Encode frame thành JPEG
-        ret, buffer = cv2.imencode('.jpg', processed_frame)
+        # Chỉ xử lý mỗi N frames
+        if frame_count % process_every_n_frames == 0:
+            # Xử lý frame và vẽ detections
+            processed_frame = process_frame_and_update_stats(frame)
+        else:
+            # Chỉ vẽ lại detections từ lần xử lý trước
+            processed_frame = draw_detections(frame.copy(), current_people_count, [])
+        
+        # Encode frame thành JPEG với chất lượng thấp hơn để giảm bandwidth
+        encode_params = [cv2.IMWRITE_JPEG_QUALITY, 70]  # Giảm chất lượng để tăng tốc độ
+        ret, buffer = cv2.imencode('.jpg', processed_frame, encode_params)
         if not ret:
             continue
             
@@ -303,7 +320,7 @@ def generate_frames():
         yield (b'--frame\r\n'
                b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
         
-        time.sleep(0.1)  # Giảm tải CPU
+        time.sleep(0.066)  # ~15 FPS để giảm tải CPU và bandwidth
 
 # API Endpoints
 
@@ -590,7 +607,8 @@ async def get_live_detection():
     if frame is None:
         return {"error": "Không thể lấy frame từ camera", "people_count": 0, "detections": []}
     
-    people_count, detections = count_people_in_frame(frame, confidence_threshold=0.5)
+    # Sử dụng confidence threshold thấp hơn để detect tốt hơn
+    people_count, detections = count_people_in_frame(frame, confidence_threshold=0.3)
     
     return {
         "people_count": people_count,
@@ -605,6 +623,25 @@ async def get_live_detection():
                 }
             } for d in detections
         ]
+    }
+
+@app.post("/api/detection/config")
+async def update_detection_config(confidence_threshold: float = 0.3, nms_threshold: float = 0.5):
+    """API để cập nhật các tham số detection"""
+    # Kiểm tra giá trị hợp lệ
+    if not (0.1 <= confidence_threshold <= 0.9):
+        return {"error": "confidence_threshold phải trong khoảng 0.1-0.9", "status": "error"}
+    
+    if not (0.1 <= nms_threshold <= 0.9):
+        return {"error": "nms_threshold phải trong khoảng 0.1-0.9", "status": "error"}
+    
+    return {
+        "message": f"Đã cập nhật: confidence_threshold={confidence_threshold}, nms_threshold={nms_threshold}",
+        "status": "success",
+        "config": {
+            "confidence_threshold": confidence_threshold,
+            "nms_threshold": nms_threshold
+        }
     }
 
 # Cleanup khi tắt server

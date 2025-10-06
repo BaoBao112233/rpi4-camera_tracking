@@ -22,9 +22,53 @@ for i, output in enumerate(output_details):
     print(f"Output {i} dtype: {output['dtype']}")
 print("=======================")
 
-# Hàm đếm số người và trả về detections
-def count_people_in_frame(frame, confidence_threshold=0.5):
-    """Đếm số người trong frame và trả về tất cả detections"""
+# Non-Maximum Suppression để loại bỏ các detections trùng lặp
+def apply_nms(detections, iou_threshold=0.5):
+    """Áp dụng Non-Maximum Suppression để loại bỏ các bounding box trùng lặp"""
+    if len(detections) == 0:
+        return detections
+    
+    # Chuyển đổi thành arrays để xử lý
+    boxes = np.array([d['bbox'] for d in detections])
+    scores = np.array([d['confidence'] for d in detections])
+    
+    # Tính diện tích các boxes
+    x1, y1, x2, y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
+    areas = (x2 - x1 + 1) * (y2 - y1 + 1)
+    
+    # Sắp xếp theo confidence scores
+    order = scores.argsort()[::-1]
+    
+    keep = []
+    while len(order) > 0:
+        # Lấy detection có confidence cao nhất
+        i = order[0]
+        keep.append(i)
+        
+        if len(order) == 1:
+            break
+            
+        # Tính IoU với các detections còn lại
+        xx1 = np.maximum(x1[i], x1[order[1:]])
+        yy1 = np.maximum(y1[i], y1[order[1:]])
+        xx2 = np.minimum(x2[i], x2[order[1:]])
+        yy2 = np.minimum(y2[i], y2[order[1:]])
+        
+        w = np.maximum(0.0, xx2 - xx1 + 1)
+        h = np.maximum(0.0, yy2 - yy1 + 1)
+        inter = w * h
+        
+        ovr = inter / (areas[i] + areas[order[1:]] - inter)
+        
+        # Giữ lại những detections có IoU < threshold
+        inds = np.where(ovr <= iou_threshold)[0]
+        order = order[inds + 1]
+    
+    return [detections[i] for i in keep]
+
+# Hàm đếm số người và trả về detections (đã cải tiến)
+def count_people_in_frame(frame, confidence_threshold=0.3, nms_threshold=0.5):
+    """Đếm số người trong frame và trả về tất cả detections với NMS"""
     # Chuyển đổi BGR (OpenCV) sang RGB (PIL)
     rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     img = Image.fromarray(rgb_frame).resize((320, 320))  # Model mong đợi 320x320
@@ -67,7 +111,7 @@ def count_people_in_frame(frame, confidence_threshold=0.5):
     
     people_detections = []
     
-    # Duyệt qua tất cả detections
+    # Duyệt qua tất cả detections với confidence threshold thấp hơn
     for i in range(min(num_detections, len(scores))):
         if scores[i] > confidence_threshold:
             class_id = int(classes[i])
@@ -83,12 +127,18 @@ def count_people_in_frame(frame, confidence_threshold=0.5):
                 x2 = int(x2 * original_width)
                 y2 = int(y2 * original_height)
                 
-                detection = {
-                    'bbox': [x1, y1, x2, y2],
-                    'confidence': float(scores[i]),
-                    'class_id': class_id
-                }
-                people_detections.append(detection)
+                # Kiểm tra bbox hợp lệ
+                if x2 > x1 and y2 > y1:
+                    detection = {
+                        'bbox': [x1, y1, x2, y2],
+                        'confidence': float(scores[i]),
+                        'class_id': class_id
+                    }
+                    people_detections.append(detection)
+    
+    # Áp dụng Non-Maximum Suppression để loại bỏ duplicates
+    if len(people_detections) > 1:
+        people_detections = apply_nms(people_detections, nms_threshold)
     
     return len(people_detections), people_detections
 
@@ -140,8 +190,8 @@ def capture_image_from_camera(save_path="captured_image.jpg"):
             print("Lỗi: Không thể đọc frame từ camera!")
             break
         
-        # Đếm số người trong preview
-        people_count, detections = count_people_in_frame(frame, confidence_threshold=0.5)
+        # Đếm số người trong preview với confidence threshold thấp hơn
+        people_count, detections = count_people_in_frame(frame, confidence_threshold=0.3)
         
         # Vẽ thông tin lên preview
         preview_frame = draw_detections(frame.copy(), people_count, detections)
@@ -200,8 +250,8 @@ def run_camera_detection():
                 print("Lỗi: Không thể đọc frame từ camera!")
                 break
             
-            # Đếm số người trong frame
-            people_count, detections = count_people_in_frame(frame, confidence_threshold=0.5)
+            # Đếm số người trong frame với confidence threshold thấp hơn
+            people_count, detections = count_people_in_frame(frame, confidence_threshold=0.3)
             
             # Vẽ bounding boxes và thông tin lên frame
             frame_with_detections = draw_detections(frame.copy(), people_count, detections)
