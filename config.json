@@ -1,0 +1,11 @@
+{
+  "camera_rtsp_url": "rtsp://admin:Oxiitek@13579@192.168.1.64:554/Streaming/Channels/101",
+  "camera_device_index": 0,
+  "camera_ip": "192.168.1.64",
+  "mqtt_host": "192.168.1.10",
+  "mqtt_port": 1883,
+  "mqtt_topic": "rpi4/people_counter",
+  "mqtt_username": "user",
+  "mqtt_password": "pass",
+  "mqtt_publish_interval": 1.0
+}

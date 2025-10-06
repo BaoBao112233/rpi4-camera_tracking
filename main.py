@@ -125,7 +125,7 @@ def draw_detections(frame, people_count, detections):
 # Hàm chụp ảnh từ camera và lưu file
 def capture_image_from_camera(save_path="captured_image.jpg"):
     """Chụp một ảnh từ camera và lưu vào file"""
-    cap = cv2.VideoCapture(0)
+    cap = cv2.VideoCapture("rtsp://admin:Oxiitek@13579@192.168.1.64:554/Streaming/Channels/101",cv2.CAP_FFMPEG)
     
     if not cap.isOpened():
         print("Lỗi: Không thể mở camera!")
@@ -182,7 +182,7 @@ def predict_tflite_from_file(image_path):
 # Hàm chính sử dụng camera để đếm người
 def run_camera_detection():
     # Khởi tạo camera (0 là camera mặc định)
-    cap = cv2.VideoCapture(0)
+    cap = cv2.VideoCapture("rtsp://admin:Oxiitek@13579@192.168.1.64:554/Streaming/Channels/101",cv2.CAP_FFMPEG)
     
     if not cap.isOpened():
         print("Lỗi: Không thể mở camera!")
